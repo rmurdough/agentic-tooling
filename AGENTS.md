@@ -93,18 +93,36 @@ Follow the style already established in `bin/setup-omlx.sh` and
   `~/.omlx/settings.json`.
 - Model dir convention: `~/.omlx/models/<Model-Dir-Name>/`; the directory
   name **is** the model id served by `/v1/models`.
-- Primary model: `mlx-community/Qwen4-35B-A3B-4bit` (MoE ~35B total / 3.8B
-  active + PLE, multimodal, 1M native context, Apache-2.0). Download with
-  `hf download <repo> --local-dir ~/.omlx/models/<dir>`.
+- Primary model: `mlx-community/Qwen4-35B-A3B-oQ4e-mtp` (MoE ~35B total /
+  3.8B active + PLE, multimodal, 1M native context, Apache-2.0; ~35 GB oQ4e
+  mixed precision with the MTP head). Download with
+  `hf download <repo> --local-dir ~/.omlx/models/<dir>`. It needs
+  `trust_remote_code` (tokenizer code ships in the repo). The plain
+  `Qwen4-35B-A3B-4bit` checkpoint has **no `mtp.*` weights**, so MTP can't
+  run on it.
+- Per-model settings live in `~/.omlx/model_settings.json`
+  (`{"version": 4, "models": {"<model-id>": {...}}}`), with keys such as
+  `temperature`, `top_p`, `top_k`, `min_p`, `presence_penalty`,
+  `repetition_penalty`, `mtp_enabled` (Lightning MTP; supports `qwen4_moe`),
+  `thinking_budget_enabled` / `thinking_budget_tokens` (forces `</think>`;
+  this is the loop guard), and `trust_remote_code`. A running server holds
+  these in memory, so restart it after editing (`omlx restart`).
+- Qwen4 chat template: `reasoning_effort` in `xhigh|high|low|off`, default
+  `high`. Its KV cache is cheap: 10 of the 40 layers use full attention
+  (2 KV heads × 256 dims), about 20–23 KB/token, so 256K ≈ 5 GiB.
 - oMLX daemon mode (`omlx start`) runs zero-config defaults; the paged SSD
   KV cache and hot-cache sizing are only passed in `--foreground` mode
   (`omlx serve --paged-ssd-cache-dir ... --hot-cache-max-size ...`). Don't
   assume daemon mode inherits foreground flags.
 - oMLX **refuses non-loopback binds (`--host 0.0.0.0`) without
-  `--api-key`**. Any script that exposes the server must enforce a key:
-  generate once with `openssl rand -hex 32`, store at `~/.omlx/api-key`
-  (mode `0600`), reuse on later runs, and send it as
-  `Authorization: Bearer <key>` on all API calls (health checks included).
+  `--api-key`**. Auth is on for **all** clients by default:
+  `bin/setup-omlx.sh` keeps one key in both `~/.omlx/api-key` (mode `0600`)
+  and `~/.omlx/settings.json` (`auth.api_key`, with
+  `skip_api_key_verification=false` and
+  `allow_unauthenticated_inference=false`). With a key set, loopback
+  requests need it too. Scripts send `Authorization: Bearer <key>` on every
+  API call (health checks included). OpenCode gets
+  `"apiKey": "{file:$HOME/.omlx/api-key}"`, never the literal key.
 - Background servers the script starts itself are tracked with a pidfile
   (`~/.omlx/omlx-serve.pid`) and a matching `--stop` flag; brew-service
   lifecycles (`omlx start/stop`) are separate and must not be conflated.
