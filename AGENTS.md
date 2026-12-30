@@ -106,8 +106,8 @@ Follow the style already established in `bin/setup-omlx.sh` and
 - Config convention: `input = context - output`; model ids exposed to
   OpenCode are `<provider-key>/<model-id>`.
 - The Spark track registers the same schema under the `spark` provider key
-  (`bin/wire-opencode-spark.sh`), pointed at the Spark's LAN address
-  instead of localhost.
+  (`bin/wire-opencode-spark.sh`), pointed at the Spark's LAN or Tailscale
+  address instead of localhost.
 
 ## DGX Spark track conventions
 

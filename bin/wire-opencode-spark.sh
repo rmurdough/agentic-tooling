@@ -18,7 +18,9 @@
 #   bin/wire-opencode-spark.sh --help
 #
 # Flags:
-#   --host H           Spark address (required unless SPARK_HOST is set)
+#   --host H           Spark address: LAN IP, mDNS name, or Tailscale
+#                      address (e.g. spark.tailnet.ts.net or 100.x.y.z) —
+#                      required unless SPARK_HOST is set
 #   --port N           API port (default: 8000)
 #   --model NAME       Model id the server advertises (default: Qwen4-35B-A3B)
 #   --context N        Context window advertised to OpenCode (default: 524288)
@@ -36,7 +38,7 @@
 set -euo pipefail
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 
@@ -95,7 +97,7 @@ if (( DO_CHECK )); then
   if [[ -z "$models_response" ]]; then
     die "Could not reach $BASE_URL/models with the stored key. Check:
     - the Spark is up and bin/spark-run-qwen4.sh is serving (docker logs qwen4 on the Spark)
-    - --host is the Spark's address on your network (its LAN IP)
+    - --host is a reachable Spark address (LAN IP, mDNS name, or Tailscale address; tailnet needs Tailscale running here)
     - the key at $API_KEY_FILE matches the server's (re-copy it after rotating)
   Use --skip-check to wire the config anyway."
   fi

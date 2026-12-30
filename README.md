@@ -246,7 +246,7 @@ the Spark's server as the `spark` provider in
 
 | Flag | Default | Purpose |
 |---|---|---|
-| `--host H` | *(required unless `SPARK_HOST`)* | Spark address (LAN IP or hostname) |
+| `--host H` | *(required unless `SPARK_HOST`)* | Spark address (LAN IP, mDNS name, or Tailscale address) |
 | `--port N` | `8000` | API port |
 | `--model NAME` | `Qwen4-35B-A3B` | Model id the server advertises |
 | `--context N` | `524288` | Context window advertised to OpenCode |
@@ -262,6 +262,12 @@ there, then `bin/spark-run-qwen4.sh --stop && bin/spark-run-qwen4.sh`,
 re-copy the key to every machine, and re-run the wire script. (The
 monitoring stack needs no re-wiring — stock vLLM leaves `/metrics`
 key-free.)
+
+**Tailscale addressing:** pass the Spark's tailnet address to `--host` —
+its MagicDNS name (`<hostname>.<tailnet>.ts.net`) or its `100.x` IP — and
+the same `spark` provider works at home and away. This machine must be
+signed in to the tailnet; the script's reachability check verifies it
+before touching config.
 
 ### `bin/spark-setup-monitoring.sh`
 
@@ -328,9 +334,10 @@ does not compete with vLLM.
   write; only changed keys are set
 - Signs in to Nous Portal (device-code flow — open the printed URL in any
   browser), exposes the loopback webapp (`:9120`) with `tailscale serve`,
-  registers the webapp sign-in (Nous OAuth), installs the gateway as a
-  systemd user service, and ensures the `hermes-mobile-app-connector`
-  plugin (phone push)
+  registers the webapp sign-in (Nous OAuth), builds the Webapp renderer
+  (`hermes webapp --build-only` — without it the gateway reports "The
+  Webapp is not built"), installs the gateway as a systemd user service,
+  and ensures the `hermes-mobile-app-connector` plugin (phone push)
 - Idempotent: a fully configured box is a strict no-op — no installer
   re-run, no config writes, no new backups, no service churn
 
