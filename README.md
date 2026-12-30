@@ -1,13 +1,21 @@
 # agentic-tooling
 
-Shell scripts for building local agentic-coding setups on Apple Silicon Macs.
+Shell scripts for building local agentic-coding setups — on Apple Silicon
+Macs or an NVIDIA DGX Spark.
 
-The first toolchain: serve **Qwen4-35B-A3B (oQ4e MLX, with MTP head)** locally through
-**[oMLX](https://github.com/jundot/omlx)** and use it as a backend for
-**[OpenCode](https://opencode.ai)** with a 256K context window — no cloud
-API required.
+Two toolchains, same goal: serve **Qwen4-35B-A3B** locally and use it as a
+backend for **[OpenCode](https://opencode.ai)** — no cloud API required.
+
+- **Mac track (oMLX):** the MLX checkpoint (oQ4e, with MTP head) at a 256K
+  context window on one Mac.
+- **DGX Spark track (vLLM):** the NVFP4 checkpoint (with MTP head) at a
+  **512K context window**, tuned for two users running OpenCode sub-agents —
+  community-measured at ~400 tok/s aggregate across 16 concurrent streams
+  on one Spark.
 
 ## Requirements
+
+### Mac track (oMLX)
 
 - Apple Silicon Mac (M1–M5), macOS 15 (Sequoia) or newer
 - [Homebrew](https://brew.sh)
@@ -18,7 +26,18 @@ API required.
 - ~35 GB free disk for the model, plus ~48 GB+ unified memory recommended
   (comfortable on 64 GB+)
 
+### DGX Spark track (vLLM)
+
+- NVIDIA DGX Spark (GB10, 128 GB unified memory) running DGX OS — Docker
+  and the NVIDIA driver ship with it
+- ~70 GB free disk on the Spark (model ~41.3 GiB + container image +
+  kernel JIT cache)
+- On each user machine: `jq` (for OpenCode config merging), `curl`, and a
+  copy of the shared API key
+
 ## Quick start
+
+### Mac (oMLX)
 
 ```bash
 bin/setup-omlx.sh              # install oMLX (+ native Metal kernels), enable API-key auth
@@ -26,6 +45,22 @@ bin/run-qwen4.sh --smoke       # download Qwen4, tune it, start server, wire up 
 
 # use it:
 opencode --model omlx/Qwen4-35B-A3B-oQ4e-mtp
+```
+
+### DGX Spark (vLLM)
+
+```bash
+# On the Spark, once:
+bin/setup-spark.sh                # state dir, HF CLI venv, shared API key, vLLM image
+bin/run-qwen4-spark.sh --smoke    # download Qwen4 NVFP4, start server, test
+
+# On each user machine, wire OpenCode to the Spark:
+scp <user>@<spark>:~/.spark-qwen4/api-key ~/.spark-qwen4/api-key
+chmod 600 ~/.spark-qwen4/api-key
+bin/wire-opencode-spark.sh --host <spark-ip>
+
+# use it:
+opencode --model spark/Qwen4-35B-A3B
 ```
 
 ## Scripts
@@ -100,6 +135,126 @@ Your OpenCode config is backed up with a timestamp before every merge;
 merges are done with `jq` and are idempotent — re-running never duplicates
 or clobbers existing providers.
 
+### `bin/setup-spark.sh`
+
+One-time setup of the DGX Spark itself (run on the Spark, not a client).
+
+- Preflight checks: Linux (DGX OS), `nvidia-smi`, Docker daemon, ≥ 70 GiB
+  free disk, `python3`
+- Creates `~/.spark-qwen4/{models,logs,vllm-cache}` and a virtualenv
+  holding the Hugging Face CLI (nothing is installed system-wide)
+- Generates (or adopts) one shared API key at `~/.spark-qwen4/api-key`
+  (mode `0600`); every client — loopback included — must send it as a
+  Bearer token
+- Pulls `vllm/vllm-openai:qwen4-arm64-cu132` if not present
+- Idempotent: re-running reuses directories, key, and image
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `SPARK_HOME` | `~/.spark-qwen4` | State directory on the Spark |
+| `IMAGE` | `vllm/vllm-openai:qwen4-arm64-cu132` | vLLM container image (mutable tag; pin a digest to freeze it) |
+| `MIN_DISK_GIB` | `70` | Abort below this much free disk |
+
+### `bin/run-qwen4-spark.sh`
+
+Downloads **`GBNetwork/Qwen4-35B-A3B-NVFP4`** (~41.3 GiB; the v2
+checkpoint recalibrated on 524K tokens — the `HisyamN/...` name redirects
+to it) and serves it through vLLM in Docker, with the settings the DGX
+Spark community measured as optimal on GB10 for agentic multi-user load:
+
+| Setting | Value | Why |
+|---|---|---|
+| `--max-model-len` | `524288` (512K) | The model is 1M native; the v2 checkpoint is recalibrated at exactly 524K tokens |
+| `--kv-cache-dtype` (+ indexer) | `fp8` | ~3.1M-token KV pool — about 6× a full 512K request in flight, more with shorter sub-agent sessions |
+| `--engram-config` | `{"cpu_offload":false}` | Keeps the 20B-param n-gram (PLE) table in the GPU pool; nearly doubles KV cache vs host offload |
+| `--speculative-config` | MTP, K=2, NVFP4 draft head, dynamic K=2→1 | ~1.6–2× decode; dynamic draft length drops to K=1 at 5+ streams (+8–9% aggregate at ×16) — built for sub-agent fan-out |
+| `--enable-prefix-caching` | on | Sub-agents resend long shared prompts; cached prefixes cut TTFT dramatically |
+| `--max-num-seqs` / `--max-num-batched-tokens` | `16` / `8192` | Two users plus sub-agent bursts; 8K prefill chunks lift cold prefill 17–24% |
+| `--async-scheduling-depth` | `3` | +24% aggregate at 8 streams |
+| `--gpu-memory-utilization` | `0.72` | Tested budget with the GPU-resident n-gram table; ~29 GiB host RAM stays free |
+| `--cpuset-cpus` | `5-9,15-19` | Pins to the Spark's 10 Cortex-X925 P-cores: 33–56% lower TTFT |
+| tool/reasoning parsers | `qwen4` | Native tool calling + thinking output for OpenCode |
+| `--tokenizer-mode` | `qwen4` | Matches NVIDIA's official recipe and the checkpoint card |
+
+Measured on one Spark (community recipe, stock image): ~74 tok/s single
+stream (67 ms TTFT), ~89 tok/s median code, **~412 tok/s aggregate at 16
+streams**, ~7,000 tok/s cold prefill.
+
+Cross-checked against NVIDIA's official recipe
+([`NVIDIA/local-ai-inference-recipes`](https://github.com/NVIDIA/local-ai-inference-recipes),
+`qwen/qwen4-35b-a3b/dgx-spark/linux/vllm/128gb/nvfp4` — marked
+experimental) and the vLLM project's
+[DGX Spark recipe](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B.md?hardware=dgx_spark_gb10&variant=nvfp4):
+same architecture (vLLM in Docker, FP8 KV, MTP spec decode with NVFP4
+draft head, prefix caching, GPU-resident n-gram table). Deliberate deltas
+from the official ones: 16 seqs instead of their 8 (two users +
+sub-agents), dynamic MTP K=2→1 instead of static K=3, `GPU_UTIL 0.72`
+(measured with the GPU-resident table), and FP8 KV on the stock image —
+the official NVFP4-KV path needs unreleased nightly builds.
+
+The container runs `--restart unless-stopped` (survives daemon restarts;
+re-enable Docker's service to survive reboots). Re-running while the API
+is up reuses the running server; after changing settings, run `--stop`
+then re-run.
+
+| Flag | Effect |
+|---|---|
+| *(none)* | Download if needed, start (or reuse) the server |
+| `--smoke` | Send one test chat completion after the API is up |
+| `--stop` | Stop and remove the server container |
+| `--logs` | Follow the container log (`docker logs -f`) |
+| `--print-cmd` | Print the full `docker run` command without running it |
+| `--no-download` | Skip the model download step |
+| `--help` | Full usage |
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `MODEL_REPO` / `MODEL_REV` | `GBNetwork/Qwen4-35B-A3B-NVFP4` / latest | Checkpoint to download (NVIDIA's official recipe uses `RadixArk/Qwen4-35B-A3B-NVFP4`; `nvidia/Qwen4-35B-A3B-NVFP4` is the official non-Spark-tuned one) |
+| `IMAGE` / `CONTAINER_NAME` | `vllm/vllm-openai:qwen4-arm64-cu132` / `qwen4` | Container image / name |
+| `PORT` / `SERVED_MODEL_NAME` | `8000` / `Qwen4-35B-A3B` | API port / model id advertised (must match the wire script's `--model`) |
+| `CONTEXT_TOKENS` | `524288` | Max model length (1M native) |
+| `GPU_UTIL` | `0.72` | vLLM memory budget fraction |
+| `MAX_NUM_SEQS` / `MAX_BATCHED_TOKENS` / `ASYNC_DEPTH` | `16` / `8192` / `3` | Concurrency, prefill chunk, scheduling depth (`ASYNC_DEPTH=0` drops the flag) |
+| `MTP_TOKENS` / `MTP_DYNAMIC` | `2` / `1` | Draft tokens (`0` disables spec decoding) / dynamic K=2→1 at 5+ streams |
+| `DRAFT_HEAD_QUANT` | `nvfp4` | Draft lm_head quantization: `nvfp4`, `fp8`, or `none` |
+| `ENGRAM_OFFLOAD` | `gpu` | n-gram table residency: `gpu`, `cpu`, or `disk` |
+| `PIN_PCORES` / `CPUSET_CPUS` | `1` / `5-9,15-19` | P-core pinning (skipped when the host has < 20 CPUs) |
+| `FLASHINFER_AUTOTUNE` | `1` | Kernel autotune on first start (cached afterwards). `0` = what the official recipes use — faster first start |
+| `EXTRA_VLLM_ARGS` | *(empty)* | Extra vLLM flags, word-split |
+| `READY_TIMEOUT` | `1800` | Seconds to wait for the API (first start compiles kernels) |
+
+### `bin/wire-opencode-spark.sh`
+
+Run on **each user machine** (macOS or Linux; bash 3.2-safe). Registers
+the Spark's server as the `spark` provider in
+`~/.config/opencode/opencode.json`:
+
+- Checks `GET /v1/models` with the shared Bearer key first and refuses to
+  touch config when the server is unreachable or doesn't advertise the
+  model (`--skip-check` to override)
+- Merges with `jq` (timestamped backup, idempotent, preserves all existing
+  keys); the model is exposed at a **512K context window** (524288 /
+  491520 input / 32768 output, tools + image input)
+- The API key is referenced as `"apiKey": "{file:...}"`, so the secret is
+  never copied into `opencode.json`
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `--host H` | *(required unless `SPARK_HOST`)* | Spark address (LAN IP or hostname) |
+| `--port N` | `8000` | API port |
+| `--model NAME` | `Qwen4-35B-A3B` | Model id the server advertises |
+| `--context N` | `524288` | Context window advertised to OpenCode |
+| `--api-key-file F` | `~/.spark-qwen4/api-key` | Shared key file to reference |
+| `--skip-check` | off | Skip the API reachability check |
+
+Env overrides: `SPARK_HOST`, `SPARK_PORT`, `SPARK_MODEL`, `SPARK_CONTEXT`,
+`SPARK_API_KEY_FILE`, `OPENCODE_CONFIG` (for testing).
+
+Both users share the one API key. To rotate it: delete
+`~/.spark-qwen4/api-key` **on the Spark**, re-run `bin/setup-spark.sh`
+there, then `bin/run-qwen4-spark.sh --stop && bin/run-qwen4-spark.sh`,
+re-copy the key to every machine, and re-run the wire script.
+
 ## Using the model
 
 - **OpenCode:** `opencode --model omlx/Qwen4-35B-A3B-oQ4e-mtp`, or pick
@@ -168,6 +323,29 @@ disable.
   conversation prefixes cached across requests *and* server restarts.
 - Raise `CONTEXT_TOKENS` (e.g. `524288`) if you want more than 256K — the
   model handles 1M natively, but prefill time and memory grow with context.
+
+## DGX Spark notes
+
+- **Reasoning effort:** Qwen4 thinks by default. Per request, control it
+  with `chat_template_kwargs: {"reasoning_effort": "none|low|high|xhigh"}`
+  (`medium` is rejected by the template). Unlike the oMLX track, vLLM has
+  no server-side thinking-budget loop guard — if a session starts
+  deliberating in circles, lower the effort client-side.
+- **Prefill expectations:** cold prefill runs ~7,000 tok/s, so a full 512K
+  prompt takes roughly a minute to ingest the first time; prefix caching
+  makes follow-up turns and sub-agents that reuse the prompt dramatically
+  faster. The first few long prompts after a start run at about half speed
+  until caches warm.
+- **Two users + sub-agents:** both machines share one endpoint and one API
+  key. The FP8 KV pool holds ~3.1M tokens — about 6× two full-length 512K
+  sessions, or many more shorter sub-agent sessions (vLLM pages KV and
+  queues beyond `--max-num-seqs 16`).
+- **Troubleshooting:** `bin/run-qwen4-spark.sh --logs` (or
+  `docker logs -f qwen4`). If the engine crash-loops, the script prints the
+  last log lines — common causes are `GPU_UTIL` too high for what else is
+  loaded, or `CONTEXT_TOKENS` above what the KV pool supports. If remote
+  clients can't connect, check the Spark's firewall (e.g.
+  `sudo ufw allow 8000/tcp`).
 
 ## Repository layout
 
