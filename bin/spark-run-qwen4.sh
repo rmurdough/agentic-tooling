@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# run-qwen4-spark.sh — Download Qwen4-35B-A3B (NVFP4, with MTP head) on an
+# spark-run-qwen4.sh — Download Qwen4-35B-A3B (NVFP4, with MTP head) on an
 # NVIDIA DGX Spark and serve it through vLLM, tuned for OpenCode with two
 # users running sub-agents at a 512K context window.
 #
@@ -26,13 +26,13 @@
 # is reused; otherwise the container is recreated. Downloads resume.
 #
 # Usage:
-#   bin/run-qwen4-spark.sh                download (if needed), start server
-#   bin/run-qwen4-spark.sh --smoke        also send one test chat completion
-#   bin/run-qwen4-spark.sh --stop         stop and remove the server container
-#   bin/run-qwen4-spark.sh --logs         follow the container log
-#   bin/run-qwen4-spark.sh --print-cmd    print the docker command, don't run it
-#   bin/run-qwen4-spark.sh --no-download  skip the model download step
-#   bin/run-qwen4-spark.sh --help         show this help
+#   bin/spark-run-qwen4.sh                 download (if needed), start server
+#   bin/spark-run-qwen4.sh --smoke         also send one test chat completion
+#   bin/spark-run-qwen4.sh --stop          stop and remove the server container
+#   bin/spark-run-qwen4.sh --logs          follow the container log
+#   bin/spark-run-qwen4.sh --print-cmd     print the docker command, don't run it
+#   bin/spark-run-qwen4.sh --no-download   skip the model download step
+#   bin/spark-run-qwen4.sh --help          show this help
 #
 # Environment overrides:
 #   SPARK_HOME          state directory (default: ~/.spark-qwen4)
@@ -63,7 +63,7 @@
 #   READY_TIMEOUT       seconds to wait for the API (default: 1800; first start
 #                       compiles kernels and can take ~5 minutes)
 #
-# Prerequisite: bin/setup-spark.sh
+# Prerequisite: bin/spark-setup-qwen4.sh
 
 set -euo pipefail
 
@@ -120,16 +120,16 @@ for arg in "$@"; do
   esac
 done
 
-[[ "$(uname -s)" == "Linux" ]] || die "run-qwen4-spark.sh serves from an NVIDIA DGX Spark and must run on the Spark itself (Linux / DGX OS)."
-command -v docker >/dev/null 2>&1 || die "Docker not found. Run bin/setup-spark.sh first (DGX OS ships Docker; see its --help)."
+[[ "$(uname -s)" == "Linux" ]] || die "spark-run-qwen4.sh serves from an NVIDIA DGX Spark and must run on the Spark itself (Linux / DGX OS)."
+command -v docker >/dev/null 2>&1 || die "Docker not found. Run bin/spark-setup-qwen4.sh first (DGX OS ships Docker; see its --help)."
 docker info >/dev/null 2>&1 || die "Docker daemon not reachable. Start it (sudo systemctl start docker) or add your user to the docker group: sudo usermod -aG docker \$USER"
 command -v curl >/dev/null 2>&1 || die "curl not found."
 
 # --- API key -------------------------------------------------------------------
 # Auth is on for every client, loopback included (repo convention). The key
-# lives at ~/.spark-qwen4/api-key (mode 0600, created by bin/setup-spark.sh).
+# lives at ~/.spark-qwen4/api-key (mode 0600, created by bin/spark-setup-qwen4.sh).
 
-[[ -s "$API_KEY_FILE" ]] || die "No API key at $API_KEY_FILE. Run bin/setup-spark.sh first."
+[[ -s "$API_KEY_FILE" ]] || die "No API key at $API_KEY_FILE. Run bin/spark-setup-qwen4.sh first."
 API_KEY="$(tr -d '[:space:]' < "$API_KEY_FILE")"
 
 container_running() {
@@ -164,7 +164,7 @@ if (( DO_DOWNLOAD )); then
   if [[ -f "$MODEL_DIR/config.json" ]]; then
     log "Model already downloaded at $MODEL_DIR — skipping."
   else
-    [[ -x "$SPARK_HOME/venv/bin/hf" ]] || die "HF CLI missing ($SPARK_HOME/venv/bin/hf). Run bin/setup-spark.sh first."
+    [[ -x "$SPARK_HOME/venv/bin/hf" ]] || die "HF CLI missing ($SPARK_HOME/venv/bin/hf). Run bin/spark-setup-qwen4.sh first."
     log "Downloading $MODEL_REPO -> $MODEL_DIR (~41.3 GiB; resumes if interrupted) ..."
     mkdir -p "$MODEL_DIR"
     rev_args=()
@@ -272,7 +272,7 @@ fi
 
 if [[ "$(api_status)" == "200" ]]; then
   log "API already responding on port $PORT with the stored key — reusing the running server."
-  log "To apply changed settings: bin/run-qwen4-spark.sh --stop, then re-run."
+  log "To apply changed settings: bin/spark-run-qwen4.sh --stop, then re-run."
 elif docker inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
   warn "Container '$CONTAINER_NAME' exists but the API is not answering — recreating it."
   docker rm -f "$CONTAINER_NAME" >/dev/null
@@ -367,7 +367,8 @@ Connect OpenCode (on each user machine):
   3. Then:          opencode --model spark/$SERVED_MODEL_NAME
 
 Manage:
-  Stop:    bin/run-qwen4-spark.sh --stop
-  Logs:    bin/run-qwen4-spark.sh --logs   (or: docker logs -f $CONTAINER_NAME)
-  Tuning:  re-run with env overrides, e.g.  CONTEXT_TOKENS=262144 GPU_UTIL=0.85 bin/run-qwen4-spark.sh --stop && bin/run-qwen4-spark.sh
+  Stop:    bin/spark-run-qwen4.sh --stop
+  Logs:    bin/spark-run-qwen4.sh --logs   (or: docker logs -f $CONTAINER_NAME)
+  Monitor: bin/spark-setup-monitoring.sh   (Prometheus + Grafana web UI)
+  Tuning:  re-run with env overrides, e.g.  CONTEXT_TOKENS=262144 GPU_UTIL=0.85 bin/spark-run-qwen4.sh --stop && bin/spark-run-qwen4.sh
 EOF

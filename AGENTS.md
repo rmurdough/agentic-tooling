@@ -19,15 +19,17 @@ agentic-coding setups. Two toolchains serve **Qwen4-35B-A3B** into
 ```
 bin/            executable shell scripts, one concern per script
                 Mac track:    setup-omlx.sh, run-qwen4.sh
-                Spark track:  setup-spark.sh, run-qwen4-spark.sh,
+                Spark track:  spark-setup-qwen4.sh, spark-run-qwen4.sh,
+                              spark-setup-monitoring.sh,
                               wire-opencode-spark.sh
 README.md       user-facing documentation
 AGENTS.md       this file
 ```
 
 New scripts go in `bin/`, are named `<verb>-<noun>.sh` (kebab-case), and are
-committed with the executable bit set (`chmod +x`). Update `README.md` in the
-same change when adding or altering a script's behavior or flags.
+committed with the executable bit set (`chmod +x`). Scripts that run on the
+Spark itself carry a `spark-` prefix. Update `README.md` in the same change
+when adding or altering a script's behavior or flags.
 
 ## Platform constraints
 
@@ -106,12 +108,15 @@ Follow the style already established in `bin/setup-omlx.sh` and
 
 ## DGX Spark track conventions
 
-- Scripts run **on the Spark** (`setup-spark.sh`, `run-qwen4-spark.sh`);
+- Scripts run **on the Spark** (`spark-setup-qwen4.sh`,
+  `spark-run-qwen4.sh`, `spark-setup-monitoring.sh`);
   `wire-opencode-spark.sh` runs on each user's machine and merges that
   machine's OpenCode config.
 - State dir `$SPARK_HOME` (default `~/.spark-qwen4`): `models/`, `logs/`,
   `vllm-cache/` (mounted as the container's `/root/.cache` — keeps
-  FlashInfer JIT + autotune across restarts), `venv/` (HF CLI), `api-key`.
+  FlashInfer JIT + autotune across restarts), `venv/` (HF CLI), `api-key`,
+  `monitor/` (Prometheus config, Grafana provisioning + dashboards,
+  Grafana admin password — created by `spark-setup-monitoring.sh`).
 - One shared API key (`$SPARK_HOME/api-key`, mode `0600`,
   `openssl rand -hex 32`), passed to vLLM as `-e VLLM_API_KEY`; every
   client sends `Authorization: Bearer <key>` — same convention as the oMLX
@@ -124,6 +129,15 @@ Follow the style already established in `bin/setup-omlx.sh` and
   Idempotency = reuse the running server when the API answers
   200 with the stored key; otherwise `docker rm -f` and recreate. `--stop`
   removes it. There is no pidfile — the container name is the handle.
+- Monitoring (optional): `bin/spark-setup-monitoring.sh` runs Prometheus +
+  Grafana as containers on the Spark (`qwen4-prometheus` / `qwen4-grafana`,
+  host network; state under `$SPARK_HOME/monitor/`, metrics in the
+  `qwen4-prometheus-data` / `qwen4-grafana-data` volumes). Prometheus
+  scrapes the vLLM `/metrics` endpoint — stock vLLM only requires the API
+  key on `/v1/*` paths, so no key is stored in the monitoring config (the
+  script probes `/metrics` and warns otherwise). Grafana's admin password
+  is generated once into `$SPARK_HOME/monitor/grafana-admin-password`
+  (mode `0600`).
 - Image: `vllm/vllm-openai:qwen4-arm64-cu132` (official, stock, no
   patches; mutable tag — pin a digest to freeze it). Default model:
   `GBNetwork/Qwen4-35B-A3B-NVFP4` (v2, 41.27 GiB, `modelopt_mixed`,
@@ -232,18 +246,26 @@ Follow the style already established in `bin/setup-omlx.sh` and
     idempotency (`diff` the double-merged result).
 - Spark-track specifics (run on macOS where noted; the Spark itself is a
   separate machine):
-  - `setup-spark.sh` and `run-qwen4-spark.sh` must die at the platform
-    preflight when run on macOS (exit 1, "must run on the Spark" message).
+  - `spark-setup-qwen4.sh`, `spark-run-qwen4.sh`, and
+    `spark-setup-monitoring.sh` must die at the platform preflight when run
+    on macOS (exit 1, "must run on the Spark" message).
   - `wire-opencode-spark.sh` merge logic: exercise with
     `OPENCODE_CONFIG=<temp>` + `SPARK_API_KEY_FILE=<temp>` + `--skip-check`
     against a realistic config; verify preservation (`jq -cS
     'del(.providers.spark)'` equals the pre-merge normalization),
     idempotency (re-run: no change, no new backup), and the update path
     (changed `--host` rewrites only the spark block).
-  - `run-qwen4-spark.sh` speculative-config construction: extract the
+  - `spark-run-qwen4.sh` speculative-config construction: extract the
     build lines and validate the output with `python3 -m json.tool`
     across `MTP_TOKENS` (0/2) and `DRAFT_HEAD_QUANT` (nvfp4/none)
     variants.
+  - `spark-setup-monitoring.sh`: `bash -n` + `--help` + the macOS
+    preflight die; exercise the generated `prometheus.yml` / Grafana
+    provisioning YAMLs and the `--print-cmd` docker commands (fake
+    `uname` + temp `SPARK_HOME`, or extract the build lines), confirm the
+    dashboards download and parse as JSON, and re-run for idempotency
+    (no rewrites, no new password). End-to-end (image pulls, container
+    creation) runs on the Spark — ask the user first.
   - End-to-end (model download, `docker run`, serving) can only run on
     the Spark — ask the user before executing anything there, and report
     what was verified on macOS versus what still needs the Spark.

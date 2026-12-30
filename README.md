@@ -51,8 +51,11 @@ opencode --model omlx/Qwen4-35B-A3B-oQ4e-mtp
 
 ```bash
 # On the Spark, once:
-bin/setup-spark.sh                # state dir, HF CLI venv, shared API key, vLLM image
-bin/run-qwen4-spark.sh --smoke    # download Qwen4 NVFP4, start server, test
+bin/spark-setup-qwen4.sh              # state dir, HF CLI venv, shared API key, vLLM image
+bin/spark-run-qwen4.sh --smoke        # download Qwen4 NVFP4, start server, test
+
+# Optional — token-stats web dashboard (Prometheus + Grafana):
+bin/spark-setup-monitoring.sh         # then open http://<spark>:3000
 
 # On each user machine, wire OpenCode to the Spark:
 scp <user>@<spark>:~/.spark-qwen4/api-key ~/.spark-qwen4/api-key
@@ -135,7 +138,7 @@ Your OpenCode config is backed up with a timestamp before every merge;
 merges are done with `jq` and are idempotent — re-running never duplicates
 or clobbers existing providers.
 
-### `bin/setup-spark.sh`
+### `bin/spark-setup-qwen4.sh`
 
 One-time setup of the DGX Spark itself (run on the Spark, not a client).
 
@@ -155,7 +158,7 @@ One-time setup of the DGX Spark itself (run on the Spark, not a client).
 | `IMAGE` | `vllm/vllm-openai:qwen4-arm64-cu132` | vLLM container image (mutable tag; pin a digest to freeze it) |
 | `MIN_DISK_GIB` | `70` | Abort below this much free disk |
 
-### `bin/run-qwen4-spark.sh`
+### `bin/spark-run-qwen4.sh`
 
 Downloads **`GBNetwork/Qwen4-35B-A3B-NVFP4`** (~41.3 GiB; the v2
 checkpoint recalibrated on 524K tokens — the `HisyamN/...` name redirects
@@ -251,9 +254,53 @@ Env overrides: `SPARK_HOST`, `SPARK_PORT`, `SPARK_MODEL`, `SPARK_CONTEXT`,
 `SPARK_API_KEY_FILE`, `OPENCODE_CONFIG` (for testing).
 
 Both users share the one API key. To rotate it: delete
-`~/.spark-qwen4/api-key` **on the Spark**, re-run `bin/setup-spark.sh`
-there, then `bin/run-qwen4-spark.sh --stop && bin/run-qwen4-spark.sh`,
-re-copy the key to every machine, and re-run the wire script.
+`~/.spark-qwen4/api-key` **on the Spark**, re-run `bin/spark-setup-qwen4.sh`
+there, then `bin/spark-run-qwen4.sh --stop && bin/spark-run-qwen4.sh`,
+re-copy the key to every machine, and re-run the wire script. (The
+monitoring stack needs no re-wiring — stock vLLM leaves `/metrics`
+key-free.)
+
+### `bin/spark-setup-monitoring.sh`
+
+Optional. Runs the standard vLLM monitoring stack — **Prometheus +
+Grafana** — as Docker containers on the Spark, so token throughput,
+TTFT, KV cache pressure, and queue depth can be watched from a web UI:
+
+- Writes `~/.spark-qwen4/monitor/prometheus.yml`, which scrapes the
+  vLLM `/metrics` endpoint (port 8000). Stock vLLM only requires the API
+  key on `/v1/*` paths — `/metrics` is open — so no secret is stored in
+  the config; the script probes `/metrics` at the end and warns if a
+  build ever differs
+- Downloads the official vLLM Grafana dashboards
+  (`performance_statistics.json`, `query_statistics.json`) into
+  `~/.spark-qwen4/monitor/dashboards/` (skipped if present;
+  `DASHBOARD_BASE_URL` overrides the source) and provisions the
+  Prometheus datasource + dashboard provider into Grafana, so the
+  "vLLM" folder works out of the box
+- Runs `qwen4-prometheus` (metrics kept in the `qwen4-prometheus-data`
+  volume) and `qwen4-grafana` (admin password generated once into
+  `monitor/grafana-admin-password`, mode `0600`)
+- Idempotent: healthy containers are reused; a container is recreated
+  when its generated config changed (e.g. after a port change). `--stop`
+  keeps the data volumes
+
+| Flag | Effect |
+|---|---|
+| *(none)* | Set up (or refresh) the monitoring stack |
+| `--stop` | Stop and remove both containers (data volumes are kept) |
+| `--logs` | Follow the Grafana log (`docker logs -f`) |
+| `--print-cmd` | Print the `docker run` commands without running them |
+| `--help` | Full usage |
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `SPARK_HOME` | `~/.spark-qwen4` | State directory on the Spark |
+| `VLLM_PORT` / `PROM_PORT` / `GRAFANA_PORT` | `8000` / `9090` / `3000` | Ports to scrape / serve |
+| `PROM_IMAGE` / `GRAFANA_IMAGE` | `prom/prometheus:latest` / `grafana/grafana:latest` | Container images (mutable tags) |
+| `PROM_CONTAINER` / `GRAFANA_CONTAINER` | `qwen4-prometheus` / `qwen4-grafana` | Container names |
+| `SCRAPE_INTERVAL` / `PROM_RETENTION` | `5s` / `15d` | Scrape cadence / metrics retention |
+| `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` | `admin` / generated | Grafana login (env password is not written to a file) |
+| `DASHBOARD_BASE_URL` | official vLLM dashboards (vllm repo, `main`) | Where the dashboard JSONs are fetched from |
 
 ## Using the model
 
@@ -340,7 +387,12 @@ disable.
   key. The FP8 KV pool holds ~3.1M tokens — about 6× two full-length 512K
   sessions, or many more shorter sub-agent sessions (vLLM pages KV and
   queues beyond `--max-num-seqs 16`).
-- **Troubleshooting:** `bin/run-qwen4-spark.sh --logs` (or
+- **Monitoring:** `bin/spark-setup-monitoring.sh` runs Prometheus +
+  Grafana on the Spark (web UI at `http://<spark>:3000`, login `admin` +
+  the generated password): token throughput, latency, KV cache usage, and
+  queue depth over time. vLLM exposes the raw metrics at
+  `http://<spark>:8000/metrics` either way.
+- **Troubleshooting:** `bin/spark-run-qwen4.sh --logs` (or
   `docker logs -f qwen4`). If the engine crash-loops, the script prints the
   last log lines — common causes are `GPU_UTIL` too high for what else is
   loaded, or `CONTEXT_TOKENS` above what the KV pool supports. If remote

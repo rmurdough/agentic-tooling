@@ -31,7 +31,7 @@
 #   SPARK_API_KEY_FILE, OPENCODE_CONFIG (for testing)
 #
 # Prerequisites: jq (brew install jq), curl, and the shared API key copied
-# from the Spark (see bin/setup-spark.sh output).
+# from the Spark (see bin/spark-setup-qwen4.sh output).
 
 set -euo pipefail
 
@@ -94,7 +94,7 @@ if (( DO_CHECK )); then
   models_response="$(curl -sf --max-time 10 -H "Authorization: Bearer $API_KEY" "$BASE_URL/models" || true)"
   if [[ -z "$models_response" ]]; then
     die "Could not reach $BASE_URL/models with the stored key. Check:
-    - the Spark is up and bin/run-qwen4-spark.sh is serving (docker logs qwen4 on the Spark)
+    - the Spark is up and bin/spark-run-qwen4.sh is serving (docker logs qwen4 on the Spark)
     - --host is the Spark's address on your network (its LAN IP)
     - the key at $API_KEY_FILE matches the server's (re-copy it after rotating)
   Use --skip-check to wire the config anyway."
@@ -154,7 +154,7 @@ Done. Use it from OpenCode:
 Notes:
   - Context window advertised to OpenCode: $CONTEXT_TOKENS tokens.
   - Both users share the one API key at $API_KEY_FILE; rotate it by
-    deleting it on the Spark, re-running bin/setup-spark.sh there, then
+    deleting it on the Spark, re-running bin/spark-setup-qwen4.sh there, then
     re-copying it to every machine and re-running this script.
   - Qwen4 thinks by default; per-request reasoning effort is controlled with
     chat_template_kwargs {"reasoning_effort": "none|low|high|xhigh"}
