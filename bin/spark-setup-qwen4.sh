@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# setup-spark.sh — One-time setup of an NVIDIA DGX Spark (GB10) to serve
-# Qwen4-35B-A3B NVFP4 through vLLM for OpenCode (see bin/run-qwen4-spark.sh
+# spark-setup-qwen4.sh — One-time setup of an NVIDIA DGX Spark (GB10) to serve
+# Qwen4-35B-A3B NVFP4 through vLLM for OpenCode (see bin/spark-run-qwen4.sh
 # and bin/wire-opencode-spark.sh).
 #
 # What it does:
@@ -11,17 +11,17 @@
 #      and a virtualenv holding the Hugging Face CLI for model downloads.
 #   3. Generates (or adopts) a shared API key at ~/.spark-qwen4/api-key
 #      (mode 0600). Every client — loopback included — must send it as a
-#      Bearer token; run-qwen4-spark.sh and the wire script read it.
+#      Bearer token; spark-run-qwen4.sh and the wire script read it.
 #   4. Pulls the vLLM container image if not present.
 #
 # Idempotent: safe to re-run. Existing directories, keys, and images are
 # reused; only missing pieces are installed. Nothing is installed
 # system-wide. To update the image: docker pull <IMAGE>, then re-run
-# bin/run-qwen4-spark.sh --stop && bin/run-qwen4-spark.sh.
+# bin/spark-run-qwen4.sh --stop && bin/spark-run-qwen4.sh.
 #
 # Usage:
-#   bin/setup-spark.sh          run this on the DGX Spark itself
-#   bin/setup-spark.sh --help   show this help
+#   bin/spark-setup-qwen4.sh            run this on the DGX Spark itself
+#   bin/spark-setup-qwen4.sh --help     show this help
 #
 # Environment overrides:
 #   SPARK_HOME     state directory (default: ~/.spark-qwen4)
@@ -31,7 +31,7 @@
 # Prerequisites: DGX OS (or any Linux with the NVIDIA driver + Docker);
 # both ship with DGX Spark.
 #
-# Next step: bin/run-qwen4-spark.sh
+# Next steps: bin/spark-run-qwen4.sh (serve), then bin/spark-setup-monitoring.sh (optional dashboard)
 
 set -euo pipefail
 
@@ -51,7 +51,7 @@ MIN_DISK_GIB="${MIN_DISK_GIB:-70}"
 
 # --- Preflight ---------------------------------------------------------------
 
-[[ "$(uname -s)" == "Linux" ]] || die "setup-spark.sh configures an NVIDIA DGX Spark and must run on the Spark itself (Linux / DGX OS), not on macOS. On a Mac use bin/setup-omlx.sh instead."
+[[ "$(uname -s)" == "Linux" ]] || die "spark-setup-qwen4.sh configures an NVIDIA DGX Spark and must run on the Spark itself (Linux / DGX OS), not on macOS. On a Mac use bin/setup-omlx.sh instead."
 [[ "$(uname -m)" == "aarch64" ]] || warn "Not running on aarch64 — this toolchain is tested on DGX Spark (GB10). Continuing, but behavior on other hardware is not guaranteed."
 
 command -v nvidia-smi >/dev/null 2>&1 || die "nvidia-smi not found — the NVIDIA driver is not visible. On DGX Spark it is preinstalled; on other Linux hosts install the driver first."
@@ -98,7 +98,7 @@ file_key=""
 
 if [[ -n "$file_key" ]]; then
   api_key="$file_key"
-  (( ${#api_key} >= 32 )) || warn "The existing API key is short (${#api_key} chars). To rotate: delete $API_KEY_FILE, re-run this script, then bin/run-qwen4-spark.sh --stop && bin/run-qwen4-spark.sh."
+  (( ${#api_key} >= 32 )) || warn "The existing API key is short (${#api_key} chars). To rotate: delete $API_KEY_FILE, re-run this script, then bin/spark-run-qwen4.sh --stop && bin/spark-run-qwen4.sh."
 else
   if command -v openssl >/dev/null 2>&1; then
     api_key="$(openssl rand -hex 32)"
@@ -129,11 +129,14 @@ log "Done. The Spark is ready to serve Qwen4."
 cat <<EOF
 
 Next steps:
-  1. Download the model and start the server:  bin/run-qwen4-spark.sh
+  1. Download the model and start the server:  bin/spark-run-qwen4.sh
   2. Wire up OpenCode on each user machine:    bin/wire-opencode-spark.sh --host <spark-address>
      Each user copies the shared API key first:
        scp <user>@<spark>:~/.spark-qwen4/api-key ~/.spark-qwen4/api-key
        chmod 600 ~/.spark-qwen4/api-key
-  3. Stop the server:   bin/run-qwen4-spark.sh --stop
+  3. Stop the server:   bin/spark-run-qwen4.sh --stop
      Follow its log:    docker logs -f qwen4
+
+  Optional:  token-stats dashboard (Prometheus + Grafana):
+             bin/spark-setup-monitoring.sh
 EOF
