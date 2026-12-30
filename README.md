@@ -57,6 +57,9 @@ bin/spark-run-qwen4.sh --smoke        # download Qwen4 NVFP4, start server, test
 # Optional — token-stats web dashboard (Prometheus + Grafana):
 bin/spark-setup-monitoring.sh         # then open http://<spark>:3000
 
+# Optional — Hermes Agent server (phone/laptop agent clients):
+bin/spark-setup-hermes.sh               # connect per the printed steps
+
 # On each user machine, wire OpenCode to the Spark:
 scp <user>@<spark>:~/.spark-qwen4/api-key ~/.spark-qwen4/api-key
 chmod 600 ~/.spark-qwen4/api-key
@@ -301,6 +304,68 @@ TTFT, KV cache pressure, and queue depth can be watched from a web UI:
 | `SCRAPE_INTERVAL` / `PROM_RETENTION` | `5s` / `15d` | Scrape cadence / metrics retention |
 | `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` | `admin` / generated | Grafana login (env password is not written to a file) |
 | `DASHBOARD_BASE_URL` | official vLLM dashboards (vllm repo, `main`) | Where the dashboard JSONs are fetched from |
+
+### `bin/spark-setup-hermes.sh`
+
+Optional. Installs [Hermes Agent](https://github.com/NousResearch/hermes-agent)
+as an always-on server on the Spark, serving the local Qwen4 model, so the
+Hermes Mobile / Desktop apps, a browser, or the CLI/TUI can connect from
+your phone and laptop. Hermes is CPU/RAM only (~150–300 MB, zero GPU) — it
+does not compete with vLLM.
+
+- Preflight: Linux on the Spark, `curl`/`git`/`systemctl`, the shared API
+  key from `bin/spark-setup-qwen4.sh`, and (default mode) Tailscale
+  installed + signed in. A down vLLM is a warning, not a failure — start it
+  later with `bin/spark-run-qwen4.sh` and the setup stays valid
+- Installs Hermes user-locally with the official non-interactive installer
+  (skipped when already present). State lives in Hermes' own `~/.hermes`,
+  not `$SPARK_HOME` — upstream tooling (`hermes update`, plugins, docs)
+  assumes that location
+- Points Hermes' model slot at the local vLLM: `provider: custom`,
+  `base_url: http://127.0.0.1:$VLLM_PORT/v1`, the model id probed from the
+  live `/v1/models` (falling back to `HERMES_MODEL`), and the shared API
+  key. `~/.hermes/config.yaml` is backed up (timestamped) before the first
+  write; only changed keys are set
+- Signs in to Nous Portal (device-code flow — open the printed URL in any
+  browser), exposes the loopback webapp (`:9120`) with `tailscale serve`,
+  registers the webapp sign-in (Nous OAuth), installs the gateway as a
+  systemd user service, and ensures the `hermes-mobile-app-connector`
+  plugin (phone push)
+- Idempotent: a fully configured box is a strict no-op — no installer
+  re-run, no config writes, no new backups, no service churn
+
+**Connect from your phone or laptop** (the setup prints the tailnet URL):
+
+1. Sign in to Tailscale on the device.
+2. Hermes Mobile → *Connect to a Self-Hosted Server* → *Direct* → the
+   printed `https://<machine>.<tailnet>.ts.net` URL (no port number).
+3. Sign in with your Nous account (free; no subscription needed for
+   self-hosted), then pair push notifications under *Settings →
+   Notifications*.
+4. Laptop: `hermes` CLI/TUI over SSH to the Spark, the Hermes Desktop app,
+   or a browser at the same URL.
+
+Logs: `~/.hermes/logs` (`gateway.log`, `agent.log`).
+
+| Flag | Effect |
+|---|---|
+| *(none)* | Set up (or refresh) in Tailscale mode |
+| `--remote-access direct` | Plain-HTTP LAN/VPN mode instead of Tailscale (`hermes webapp register --lan`); use only on a private network such as your own WireGuard VPN — the Mobile app is only documented over HTTPS tunnels |
+| `--stop` | Stop the gateway service (state and config are kept) |
+| `--help` | Full usage |
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `SPARK_HOME` | `~/.spark-qwen4` | State dir holding the shared API key |
+| `VLLM_PORT` | `8000` | Qwen4 vLLM API port (must match `spark-run-qwen4.sh`'s `PORT`) |
+| `HERMES_MODEL` | `Qwen4-35B-A3B` | Model id used when `/v1/models` cannot be probed |
+| `API_KEY_FILE` | `$SPARK_HOME/api-key` | Shared key file |
+| `WEBAPP_PORT` | `9120` | Hermes webapp port on loopback |
+| `REMOTE_ACCESS` | `tailscale` | `tailscale` or `direct` — same value as the flag |
+| `HERMES_INSTALLER_URL` | `https://hermesagent.com/install.sh` | Installer source |
+
+Prerequisites: a free Nous account, and Tailscale installed + signed in on
+the Spark and on every client device (default mode).
 
 ## Using the model
 

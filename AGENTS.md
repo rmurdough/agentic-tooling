@@ -21,6 +21,7 @@ bin/            executable shell scripts, one concern per script
                 Mac track:    setup-omlx.sh, run-qwen4.sh
                 Spark track:  spark-setup-qwen4.sh, spark-run-qwen4.sh,
                               spark-setup-monitoring.sh,
+                              spark-setup-hermes.sh,
                               wire-opencode-spark.sh
 README.md       user-facing documentation
 AGENTS.md       this file
@@ -29,7 +30,9 @@ AGENTS.md       this file
 New scripts go in `bin/`, are named `<verb>-<noun>.sh` (kebab-case), and are
 committed with the executable bit set (`chmod +x`). Scripts that run on the
 Spark itself carry a `spark-` prefix. Update `README.md` in the same change
-when adding or altering a script's behavior or flags.
+when adding or altering a script's behavior or flags. `AGENTS.md` holds repo
+conventions only — user-facing usage, flags, and prerequisites live in
+`README.md` and script header blocks; don't duplicate them here.
 
 ## Platform constraints
 
@@ -109,7 +112,8 @@ Follow the style already established in `bin/setup-omlx.sh` and
 ## DGX Spark track conventions
 
 - Scripts run **on the Spark** (`spark-setup-qwen4.sh`,
-  `spark-run-qwen4.sh`, `spark-setup-monitoring.sh`);
+  `spark-run-qwen4.sh`, `spark-setup-monitoring.sh`,
+  `spark-setup-hermes.sh`);
   `wire-opencode-spark.sh` runs on each user's machine and merges that
   machine's OpenCode config.
 - State dir `$SPARK_HOME` (default `~/.spark-qwen4`): `models/`, `logs/`,
@@ -117,6 +121,9 @@ Follow the style already established in `bin/setup-omlx.sh` and
   FlashInfer JIT + autotune across restarts), `venv/` (HF CLI), `api-key`,
   `monitor/` (Prometheus config, Grafana provisioning + dashboards,
   Grafana admin password — created by `spark-setup-monitoring.sh`).
+- Hermes Agent state (`bin/spark-setup-hermes.sh`) lives in `~/.hermes` — a
+  deliberate divergence from `$SPARK_HOME`: upstream tooling (`hermes
+  update`, plugins, docs) assumes that location; don't relocate it.
 - One shared API key (`$SPARK_HOME/api-key`, mode `0600`,
   `openssl rand -hex 32`), passed to vLLM as `-e VLLM_API_KEY`; every
   client sends `Authorization: Bearer <key>` — same convention as the oMLX
@@ -246,9 +253,10 @@ Follow the style already established in `bin/setup-omlx.sh` and
     idempotency (`diff` the double-merged result).
 - Spark-track specifics (run on macOS where noted; the Spark itself is a
   separate machine):
-  - `spark-setup-qwen4.sh`, `spark-run-qwen4.sh`, and
-    `spark-setup-monitoring.sh` must die at the platform preflight when run
-    on macOS (exit 1, "must run on the Spark" message).
+  - `spark-setup-qwen4.sh`, `spark-run-qwen4.sh`,
+    `spark-setup-monitoring.sh`, and `spark-setup-hermes.sh` must die at the
+    platform preflight when run on macOS (exit 1, "must run on the Spark"
+    message).
   - `wire-opencode-spark.sh` merge logic: exercise with
     `OPENCODE_CONFIG=<temp>` + `SPARK_API_KEY_FILE=<temp>` + `--skip-check`
     against a realistic config; verify preservation (`jq -cS
@@ -266,6 +274,11 @@ Follow the style already established in `bin/setup-omlx.sh` and
     dashboards download and parse as JSON, and re-run for idempotency
     (no rewrites, no new password). End-to-end (image pulls, container
     creation) runs on the Spark — ask the user first.
+  - `spark-setup-hermes.sh`: `bash -n` + `--help` + the macOS preflight
+    die; exercise the flow with a stub harness (fake `hermes`/`tailscale`/
+    `curl`/`uname`, sandboxed `HOME`) asserting call order and
+    idempotency (re-run: no installer re-run, no config writes, no new
+    backups).
   - End-to-end (model download, `docker run`, serving) can only run on
     the Spark — ask the user before executing anything there, and report
     what was verified on macOS versus what still needs the Spark.
