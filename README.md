@@ -313,52 +313,78 @@ TTFT, KV cache pressure, and queue depth can be watched from a web UI:
 
 ### `bin/spark-setup-hermes.sh`
 
-Optional. Installs [Hermes Agent](https://github.com/NousResearch/hermes-agent)
-as an always-on server on the Spark, serving the local Qwen4 model, so the
-Hermes Mobile / Desktop apps, a browser, or the CLI/TUI can connect from
-your phone and laptop. Hermes is CPU/RAM only (~150–300 MB, zero GPU) — it
-does not compete with vLLM.
+Optional. Runs [Hermes Agent](https://github.com/NousResearch/hermes-agent)
+as an always-on server on the Spark from the official Docker image
+(`nousresearch/hermes-agent`, arm64 included), serving the local Qwen4
+model, so the Hermes Mobile app, a browser, or the CLI/TUI can connect from
+your phone and laptop. Hermes is CPU/RAM only (zero GPU) — it does not
+compete with vLLM.
 
-- Preflight: Linux on the Spark, `curl`/`git`/`systemctl`, the shared API
-  key from `bin/spark-setup-qwen4.sh`, and (default mode) Tailscale
-  installed + signed in. A down vLLM is a warning, not a failure — start it
-  later with `bin/spark-run-qwen4.sh` and the setup stays valid
-- Installs Hermes user-locally with the official non-interactive installer
-  (skipped when already present). State lives in Hermes' own `~/.hermes`,
-  not `$SPARK_HOME` — upstream tooling (`hermes update`, plugins, docs)
-  assumes that location
-- Points Hermes' model slot at the local vLLM: `provider: custom`,
-  `base_url: http://127.0.0.1:$VLLM_PORT/v1`, the model id probed from the
-  live `/v1/models` (falling back to `HERMES_MODEL`), and the shared API
-  key. `~/.hermes/config.yaml` is backed up (timestamped) before the first
-  write; only changed keys are set
-- Signs in to Nous Portal (device-code flow — open the printed URL in any
-  browser), exposes the loopback webapp (`:9120`) with `tailscale serve`,
-  registers the webapp sign-in (Nous OAuth), builds the Webapp renderer
-  (`hermes webapp --build-only` — without it the gateway reports "The
-  Webapp is not built"), installs the gateway as a systemd user service,
-  and ensures the `hermes-mobile-app-connector` plugin (phone push)
-- Idempotent: a fully configured box is a strict no-op — no installer
-  re-run, no config writes, no new backups, no service churn
+The script runs **two containers side by side** — yours (`hermes`) and a
+second person's (`hermes-pmurdough`) — each with its own data directory
+(`~/.hermes-rmurdough` and `~/.hermes-pmurdough`, mounted at
+`/opt/data`), webapp port (9120 / 9121), dedicated Tailscale Serve HTTPS
+port (9440 / 9441), Nous sign-in (each person signs in with **their own**
+Nous account, so each webapp admits exactly one account). The container is
+the isolation boundary between the two people: separate processes,
+separate filesystems, shared kernel. `--restart unless-stopped` brings
+both back at boot; the image is stateless, so `docker pull` + recreate is
+the upgrade path (data dirs are kept).
 
-**Connect from your phone or laptop** (the setup prints the tailnet URL):
+- Preflight: Linux on the Spark, Docker + a responsive daemon, the shared
+  API key from `bin/spark-setup-qwen4.sh`, and (default mode) Tailscale
+  installed + signed in. A down vLLM is a warning, not a failure — start
+  it later with `bin/spark-run-qwen4.sh` and the setup stays valid. It
+  refuses to start a container whose webapp port is already taken (a
+  leftover host-installed gateway would collide — see the migration note
+  in `--help`)
+- Per instance: runs the container (host networking, `HERMES_UID`/
+  `HERMES_GID` matched to the data-dir owner), points the model slot at
+  the local vLLM (`provider: custom`, `base_url: http://127.0.0.1:
+  $VLLM_PORT/v1`, the model id probed from the live `/v1/models`, the
+  shared API key; only changed keys are written via `hermes config set`
+  inside the container), enables the webapp (the renderer is baked into
+  the image — nothing to build), signs in to Nous via the device-code
+  flow (open the printed URL in any browser — **the second person opens
+  it with their own account**), exposes the webapp, and registers the
+  sign-in callback
+- Idempotent: a fully configured box is a strict no-op — no pull, no
+  container churn, no config writes, no sign-in re-runs, no restarts
+
+**Connect from your phone or laptop** (the setup prints the URLs):
 
 1. Sign in to Tailscale on the device.
-2. Hermes Mobile → *Connect to a Self-Hosted Server* → *Direct* → the
-   printed `https://<machine>.<tailnet>.ts.net` URL (no port number).
-3. Sign in with your Nous account (free; no subscription needed for
-   self-hosted), then pair push notifications under *Settings →
-   Notifications*.
-4. Laptop: `hermes` CLI/TUI over SSH to the Spark, the Hermes Desktop app,
-   or a browser at the same URL.
+2. Browser: open the printed URL — `https://<machine>.<tailnet>.ts.net:9440`
+   (yours) / `:9441` (the second person). Hermes Mobile → *Connect to a
+   Self-Hosted Server* → *Direct* works with the **portless 443 URL** the
+   app documents; with the default 9440/9441 ports use the browser, or set
+   `HERMES_SERVE_PORT=443` to get the portless URL for the owner instance.
+3. Sign in with the Nous account that instance was set up with (free; no
+   subscription needed for self-hosted), then pair push notifications
+   under *Settings → Notifications*.
+4. Laptop: a browser at the same URL, or `docker exec -it hermes bash` on
+   the Spark for the CLI/TUI inside the container.
 
-Logs: `~/.hermes/logs` (`gateway.log`, `agent.log`).
+Logs: `docker logs hermes` / `docker logs hermes-pmurdough` (gateway +
+supervised webapp output).
+
+**Migration from a host install:** stop and disable the old gateway
+first — `hermes gateway stop -y`, `hermes gateway uninstall`, and
+`loginctl disable-linger $USER` if you enabled linger (repeat under
+`sudo -iu <second user>` for a second host install — then
+`sudo userdel -r <second user>` if you don't need that account at all;
+the containers use no Linux users). The data dirs start fresh; the
+host-era `~/.hermes` is no longer used and can be removed once you're
+sure. If an old host-era Tailscale Serve route exists (443 → 9120),
+remove it: `tailscale serve status` to inspect, then
+`tailscale serve --https=443 off`.
 
 | Flag | Effect |
 |---|---|
-| *(none)* | Set up (or refresh) in Tailscale mode |
-| `--remote-access direct` | Plain-HTTP LAN/VPN mode instead of Tailscale (`hermes webapp register --lan`); use only on a private network such as your own WireGuard VPN — the Mobile app is only documented over HTTPS tunnels |
-| `--stop` | Stop the gateway service (state and config are kept) |
+| *(none)* | Set up both instances (or refresh) in Tailscale mode |
+| `--remote-access direct` | Plain-HTTP tailnet/LAN mode instead of Tailscale (`hermes webapp register --lan`, webapp bound `0.0.0.0`); use only on a private network such as your own WireGuard VPN/tailnet — the Mobile app is only documented over HTTPS tunnels |
+| `--no-second` | Set up only the owner's instance |
+| `--stop` | Stop both containers (data directories are kept; start again by re-running) |
 | `--help` | Full usage |
 
 | Env var | Default | Purpose |
@@ -367,12 +393,18 @@ Logs: `~/.hermes/logs` (`gateway.log`, `agent.log`).
 | `VLLM_PORT` | `8000` | Qwen4 vLLM API port (must match `spark-run-qwen4.sh`'s `PORT`) |
 | `HERMES_MODEL` | `Qwen4-35B-A3B` | Model id used when `/v1/models` cannot be probed |
 | `API_KEY_FILE` | `$SPARK_HOME/api-key` | Shared key file |
-| `WEBAPP_PORT` | `9120` | Hermes webapp port on loopback |
+| `HERMES_IMAGE` | `nousresearch/hermes-agent:stable` | Container image (mutable tag) |
+| `HERMES_NAME` / `HERMES_DATA_DIR` | `hermes` / `~/.hermes-rmurdough` | Owner container + data dir |
+| `WEBAPP_PORT` / `HERMES_SERVE_PORT` | `9120` / `9440` | Owner webapp port / owner Tailscale Serve HTTPS port (`443` = portless URL) |
+| `HERMES_SECOND_NAME` / `HERMES_SECOND_DATA_DIR` | `hermes-pmurdough` / `~/.hermes-pmurdough` | Second container + data dir |
+| `HERMES_SECOND_PORT` / `HERMES_SECOND_SERVE_PORT` | `9121` / `9441` | Second webapp port / second Tailscale Serve HTTPS port |
 | `REMOTE_ACCESS` | `tailscale` | `tailscale` or `direct` — same value as the flag |
-| `HERMES_INSTALLER_URL` | `https://hermesagent.com/install.sh` | Installer source |
 
-Prerequisites: a free Nous account, and Tailscale installed + signed in on
-the Spark and on every client device (default mode).
+Prerequisites: Docker running on the Spark (DGX OS ships it), a free
+Nous account **per person**, and Tailscale installed + signed in on the
+Spark and on every client device (default mode). Note: the vLLM API key
+is written into each instance's `config.yaml` — when you rotate the key,
+update both (`~/.hermes-rmurdough` and `~/.hermes-pmurdough`).
 
 ## Using the model
 
