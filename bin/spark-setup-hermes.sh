@@ -24,7 +24,7 @@
 #      prints Tailscale's approval guidance and stops with re-run
 #      instructions instead of registering a broken public URL.
 #   6. Registers the webapp (--public-url in tailscale mode, --lan in
-#      direct mode).
+#      direct mode) and builds the Webapp renderer the gateway serves.
 #   7. Installs the gateway systemd-user service and starts it (restarting
 #      only when config changed while it was already running).
 #   8. Verifies the hermes-mobile-app-connector plugin (install + enable it
@@ -248,6 +248,14 @@ if [[ "$REMOTE_ACCESS" == "tailscale" ]]; then
 else
   "$HERMES_BIN" webapp register --lan
 fi
+
+# --- Webapp renderer -----------------------------------------------------------------
+# The gateway serves the browser workspace from a separately built renderer
+# bundle; without it the gateway reports "The Webapp is not built". hermes
+# builds it on demand and checks freshness, so calling it unconditionally is
+# safe and idempotent.
+log "Building the Webapp renderer for the gateway ..."
+"$HERMES_BIN" webapp --build-only || die "Webapp renderer build failed — run 'hermes webapp' on the Spark for its guidance, then re-run this script."
 
 # --- Step 5: gateway service --------------------------------------------------------------
 
