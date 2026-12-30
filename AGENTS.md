@@ -121,9 +121,18 @@ Follow the style already established in `bin/setup-omlx.sh` and
   FlashInfer JIT + autotune across restarts), `venv/` (HF CLI), `api-key`,
   `monitor/` (Prometheus config, Grafana provisioning + dashboards,
   Grafana admin password — created by `spark-setup-monitoring.sh`).
-- Hermes Agent state (`bin/spark-setup-hermes.sh`) lives in `~/.hermes` — a
-  deliberate divergence from `$SPARK_HOME`: upstream tooling (`hermes
-  update`, plugins, docs) assumes that location; don't relocate it.
+- Hermes Agent (`bin/spark-setup-hermes.sh`) runs as **two Docker
+  containers** from the official image (`nousresearch/hermes-agent`,
+  `--restart unless-stopped`, host networking) — not host installs: the
+  owner's (`hermes`, data `~/.hermes-rmurdough`, webapp 9120, Serve
+  `--https=9440`) and a second person's (`hermes-pmurdough`, data
+  `~/.hermes-pmurdough`, webapp 9121, Serve `--https=9441`). The data
+  dirs (mounted at `/opt/data`) are the state; keeping them under the
+  host home is a deliberate divergence from `$SPARK_HOME` (upstream
+  assumes it). The container is the isolation boundary between the two
+  people; each signs in with its own Nous account, so each webapp admits
+  exactly one. The vLLM API key is written into both instances' configs —
+  rotate both together.
 - One shared API key (`$SPARK_HOME/api-key`, mode `0600`,
   `openssl rand -hex 32`), passed to vLLM as `-e VLLM_API_KEY`; every
   client sends `Authorization: Bearer <key>` — same convention as the oMLX
@@ -275,10 +284,10 @@ Follow the style already established in `bin/setup-omlx.sh` and
     (no rewrites, no new password). End-to-end (image pulls, container
     creation) runs on the Spark — ask the user first.
   - `spark-setup-hermes.sh`: `bash -n` + `--help` + the macOS preflight
-    die; exercise the flow with a stub harness (fake `hermes`/`tailscale`/
-    `curl`/`uname`, sandboxed `HOME`) asserting call order and
-    idempotency (re-run: no installer re-run, no config writes, no new
-    backups).
+    die; exercise the flow with a stub harness (fake `docker`/`hermes`/
+    `tailscale`/`curl`/`uname`/`hostname`, sandboxed `HOME`) asserting
+    call order and idempotency (re-run: no pull, no container churn, no
+    config writes, no sign-in re-runs, no restarts).
   - End-to-end (model download, `docker run`, serving) can only run on
     the Spark — ask the user before executing anything there, and report
     what was verified on macOS versus what still needs the Spark.
