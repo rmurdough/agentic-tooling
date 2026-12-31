@@ -3,12 +3,13 @@
 # spark-setup-hermes.sh — Run Nous Research's Hermes Agent as an always-on
 # server on an NVIDIA DGX Spark, serving the local Qwen4 vLLM model and
 # reachable from phone/laptop clients via Tailscale Serve + Nous Portal
-# OAuth. Two containers run side by side from the official image
-# (nousresearch/hermes-agent): the owner's agent and a second person's
-# agent, each with its own data directory, webapp port, Nous sign-in, and
-# (in tailscale mode) its own Tailscale Serve route. --restart
-# unless-stopped brings both back at boot; the container is the isolation
-# boundary between the two people.
+# OAuth. One invocation sets up ONE Hermes instance (container) from the
+# official image (nousresearch/hermes-agent). To serve a second person,
+# run the script again with that person's HERMES_NAME / HERMES_DATA_DIR /
+# WEBAPP_PORT / HERMES_SERVE_PORT — each instance gets its own data
+# directory, webapp port, Nous sign-in, and Tailscale Serve route, and
+# --restart unless-stopped brings every instance back at boot. The
+# container is the isolation boundary between people.
 #
 # What it does:
 #   1. Preflight: Linux/DGX OS check, docker + a responsive daemon, curl,
@@ -16,38 +17,49 @@
 #      local vLLM (a warning, not fatal, when the server is not running
 #      yet).
 #   2. Pulls HERMES_IMAGE when it is not present locally.
-#   3. Per instance (owner, then the second person unless --no-second):
-#      creates the data dir; refuses to start when the webapp port is
-#      already taken (a leftover host-installed gateway would collide);
-#      runs the container (host networking, restart-unless-stopped,
-#      HERMES_UID/GID matched to the data-dir owner); points the model
-#      slot at the local vLLM (model id cross-checked against the live
-#      /v1/models, API key from $SPARK_HOME/api-key) and the webapp at
-#      the right bind/port; signs in to Nous via the device-code flow
-#      (the second instance signs in with the second person's account);
-#      exposes the webapp — tailscale mode: a dedicated Tailscale Serve
-#      HTTPS port per instance (9440 owner, 9441 second by default;
-#      HERMES_SERVE_PORT=443 restores the portless URL the Mobile app
+#   3. Sets up the one instance: creates the data dir; refuses to start
+#      when the webapp port is already taken (a leftover host-installed
+#      gateway would collide); runs the container (host networking,
+#      restart-unless-stopped, HERMES_UID/GID matched to the data-dir
+#      owner); points the model slot at the local vLLM (model id
+#      cross-checked against the live /v1/models, API key from
+#      $SPARK_HOME/api-key) and the webapp at the right bind/port; signs
+#      in to Nous via the device-code flow (whoever completes it in a
+#      browser becomes this instance's sign-in account); exposes the
+#      webapp — tailscale mode: a Tailscale Serve HTTPS port
+#      (HERMES_SERVE_PORT; 443 gives the portless URL the Mobile app
 #      documents) then 'hermes webapp register --public-url'; direct mode:
 #      'hermes webapp register --lan'; and restarts the container when
 #      anything changed. The webapp renderer is baked into the image, so
 #      there is nothing to build.
 #   4. Prints a summary with the exact phone/laptop connection steps.
 #
-# Idempotent: safe to re-run. An already-configured box is a strict no-op
-# (no pull, no container churn, no config writes, no sign-in re-runs, no
-# restarts). Data lives in the per-person mounted dirs
-# (~/.hermes-rmurdough / ~/.hermes-pmurdough) — the image is stateless and
-# can be upgraded by pulling + recreating.
+# Two people, one Spark: run the script once per person, overriding the
+# instance parameters for the second run, e.g.
+#   bin/spark-setup-hermes.sh                                    # you
+#   HERMES_NAME=hermes-guest HERMES_DATA_DIR=~/.hermes-guest \
+#   WEBAPP_PORT=9121 HERMES_SERVE_PORT=9441 bin/spark-setup-hermes.sh
+#
+# Idempotent: safe to re-run. An already-configured instance is a strict
+# no-op (no pull, no container churn, no config writes, no sign-in re-runs,
+# no restarts). Data lives in the mounted dir (HERMES_DATA_DIR) — the image
+# is stateless and can be upgraded by pulling + recreating.
 #
 # Usage:
-#   bin/spark-setup-hermes.sh                            set up both instances (tailscale mode)
+#   bin/spark-setup-hermes.sh                            set up one instance (tailscale mode)
 #   bin/spark-setup-hermes.sh --remote-access direct     tailnet/LAN plain HTTP instead
-#   bin/spark-setup-hermes.sh --no-second                set up only the owner's instance
-#   bin/spark-setup-hermes.sh --stop                     stop both containers (data kept)
+#   bin/spark-setup-hermes.sh --stop                     stop this instance (data kept)
 #   bin/spark-setup-hermes.sh --help                     show this help
 #
-# Environment overrides:
+# Environment overrides — instance-specific (set these per run to add a
+# person; all four must differ between instances):
+#   HERMES_NAME                container name (default: hermes)
+#   HERMES_DATA_DIR             data dir, mounted at /opt/data
+#                              (default: ~/.hermes)
+#   WEBAPP_PORT                 webapp port (default: 9120)
+#   HERMES_SERVE_PORT          Tailscale Serve HTTPS port (default: 9440;
+#                              443 gives the portless URL)
+# Environment overrides — shared across instances:
 #   SPARK_HOME                 state dir of the Qwen4 track (default:
 #                              ~/.spark-qwen4)
 #   VLLM_PORT                  Qwen4 vLLM API port (default: 8000 — must
@@ -58,19 +70,6 @@
 #                              $SPARK_HOME/api-key)
 #   HERMES_IMAGE               container image (default:
 #                              nousresearch/hermes-agent:stable)
-#   HERMES_NAME                owner container name (default: hermes)
-#   HERMES_DATA_DIR             owner data dir, mounted at /opt/data
-#                              (default: ~/.hermes-rmurdough)
-#   WEBAPP_PORT                owner webapp port (default: 9120)
-#   HERMES_SERVE_PORT          owner Tailscale Serve HTTPS port (default:
-#                              9440; 443 gives the portless URL)
-#   HERMES_SECOND_NAME          second container name (default:
-#                              hermes-pmurdough)
-#   HERMES_SECOND_DATA_DIR      second data dir (default:
-#                              ~/.hermes-pmurdough)
-#   HERMES_SECOND_PORT         second webapp port (default: 9121)
-#   HERMES_SECOND_SERVE_PORT    second Tailscale Serve HTTPS port (default:
-#                              9441)
 #   REMOTE_ACCESS               tailscale | direct (default: tailscale;
 #                              same value as --remote-access)
 #
@@ -85,20 +84,20 @@
 # host install is still running it owns the webapp port and this script
 # refuses to collide with it — stop it first (hermes gateway stop -y, then
 # hermes gateway uninstall, plus loginctl disable-linger $USER if you
-# enabled linger), then re-run. The data dirs start fresh; the host-era
-# ~/.hermes is no longer used and can be removed once you're sure. If an
-# old host-era Tailscale Serve route exists (443 -> 9120), remove it:
+# enabled linger), then re-run. The default data dir is ~/.hermes (the same
+# dir a host install uses); for a clean reset, remove it first. If an old
+# host-era Tailscale Serve route exists (443 -> 9120), remove it:
 # 'tailscale serve status' to inspect, then 'tailscale serve --https=443
 # off'.
 #
 # Upgrade note: HERMES_IMAGE is a mutable tag. To upgrade: docker pull
-# $HERMES_IMAGE, docker rm -f the containers, then re-run this script
-# (the data dirs are kept and re-used).
+# $HERMES_IMAGE, docker rm -f the containers, then re-run this script once
+# per instance (the data dirs are kept and re-used).
 
 set -euo pipefail
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-  sed -n '2,96p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,95p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 
@@ -116,22 +115,17 @@ VLLM_PORT="${VLLM_PORT:-8000}"
 HERMES_MODEL="${HERMES_MODEL:-Qwen4-35B-A3B}"
 API_KEY_FILE="${API_KEY_FILE:-$SPARK_HOME/api-key}"
 HERMES_IMAGE="${HERMES_IMAGE:-nousresearch/hermes-agent:stable}"
+# Instance-specific parameters — override these per run to add a person.
 HERMES_NAME="${HERMES_NAME:-hermes}"
-HERMES_DATA_DIR="${HERMES_DATA_DIR:-$HOME/.hermes-rmurdough}"
+HERMES_DATA_DIR="${HERMES_DATA_DIR:-$HOME/.hermes}"
 WEBAPP_PORT="${WEBAPP_PORT:-9120}"
 HERMES_SERVE_PORT="${HERMES_SERVE_PORT:-9440}"
-HERMES_SECOND_NAME="${HERMES_SECOND_NAME:-hermes-pmurdough}"
-HERMES_SECOND_DATA_DIR="${HERMES_SECOND_DATA_DIR:-$HOME/.hermes-pmurdough}"
-HERMES_SECOND_PORT="${HERMES_SECOND_PORT:-9121}"
-HERMES_SECOND_SERVE_PORT="${HERMES_SECOND_SERVE_PORT:-9441}"
 REMOTE_ACCESS="${REMOTE_ACCESS:-tailscale}"
 DO_STOP=0
-NO_SECOND=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --stop) DO_STOP=1; shift ;;
-    --no-second) NO_SECOND=1; shift ;;
     --remote-access)
       [[ $# -ge 2 ]] || die "--remote-access requires a value: tailscale or direct."
       case "$2" in
@@ -149,14 +143,13 @@ case "$REMOTE_ACCESS" in
   *) die "Invalid REMOTE_ACCESS value: '$REMOTE_ACCESS' (expected: tailscale or direct — set --remote-access or REMOTE_ACCESS; see --help)." ;;
 esac
 
-for var in VLLM_PORT WEBAPP_PORT HERMES_SERVE_PORT HERMES_SECOND_PORT HERMES_SECOND_SERVE_PORT; do
+for var in VLLM_PORT WEBAPP_PORT HERMES_SERVE_PORT; do
   [[ "${!var}" =~ ^[0-9]+$ ]] || die "$var must be a number (got '${!var}')."
 done
-# Host networking + Tailscale Serve share one port space: the two webapp
-# listeners and the two serve HTTPS listeners must all be distinct.
-distinct_ports="$(printf '%s\n' "$WEBAPP_PORT" "$HERMES_SERVE_PORT" "$HERMES_SECOND_PORT" "$HERMES_SECOND_SERVE_PORT" | sort -u | wc -l | tr -d '[:space:]')"
-[[ "$distinct_ports" == "4" ]] \
-  || die "WEBAPP_PORT ($WEBAPP_PORT), HERMES_SERVE_PORT ($HERMES_SERVE_PORT), HERMES_SECOND_PORT ($HERMES_SECOND_PORT) and HERMES_SECOND_SERVE_PORT ($HERMES_SECOND_SERVE_PORT) must all differ — host networking and Tailscale Serve share one port space."
+# Host networking: the webapp listener and the Tailscale Serve listener
+# share one port space and must not collide with each other.
+[[ "$WEBAPP_PORT" != "$HERMES_SERVE_PORT" ]] \
+  || die "WEBAPP_PORT and HERMES_SERVE_PORT must differ — host networking shares one port space."
 
 # --- Preflight ------------------------------------------------------------------
 
@@ -169,20 +162,13 @@ docker info >/dev/null 2>&1 \
   || die "Docker daemon not responding ('docker info' failed) — start it (e.g. sudo systemctl start docker) and re-run."
 
 if (( DO_STOP )); then
-  all_names="$(docker ps -a --format '{{.Names}}' 2>/dev/null || true)"
-  to_stop=()
-  for n in "$HERMES_NAME" "$HERMES_SECOND_NAME"; do
-    if printf '%s\n' "$all_names" | grep -qx "$n"; then
-      to_stop+=("$n")
-    fi
-  done
-  if (( ${#to_stop[@]} == 0 )); then
-    log "No Hermes containers found — nothing to stop."
-    exit 0
+  if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$HERMES_NAME"; then
+    log "Stopping Hermes container $HERMES_NAME (data directory is kept) ..."
+    docker stop "$HERMES_NAME"
+    log "Done. Start it again with: bin/spark-setup-hermes.sh"
+  else
+    log "No Hermes container named $HERMES_NAME found — nothing to stop."
   fi
-  log "Stopping Hermes containers (${#to_stop[@]} found; data directories are kept) ..."
-  docker stop ${to_stop[@]+"${to_stop[@]}"}
-  log "Done. Start them again with: bin/spark-setup-hermes.sh"
   exit 0
 fi
 
@@ -229,7 +215,7 @@ else
   docker pull "$HERMES_IMAGE" || die "docker pull $HERMES_IMAGE failed — check connectivity and the image name (HERMES_IMAGE)."
 fi
 
-# --- Instances ---------------------------------------------------------------------------
+# --- Instance ---------------------------------------------------------------------------
 
 TS_URL=""
 TS_HOST=""
@@ -361,86 +347,52 @@ setup_instance() {
 }
 
 setup_instance "$HERMES_NAME" "$HERMES_DATA_DIR" "$WEBAPP_PORT" "$HERMES_SERVE_PORT"
-if (( ! NO_SECOND )); then
-  setup_instance "$HERMES_SECOND_NAME" "$HERMES_SECOND_DATA_DIR" "$HERMES_SECOND_PORT" "$HERMES_SECOND_SERVE_PORT"
-fi
 
 # --- Summary ------------------------------------------------------------------------------
 
 log "Done. Hermes Agent is running on the Spark."
 
 if [[ "$REMOTE_ACCESS" == "tailscale" ]]; then
-  OWNER_URL="https://${TS_HOST}$(url_suffix "$HERMES_SERVE_PORT")"
-  SECOND_URL="https://${TS_HOST}$(url_suffix "$HERMES_SECOND_SERVE_PORT")"
+  INSTANCE_URL="https://${TS_HOST}$(url_suffix "$HERMES_SERVE_PORT")"
   cat <<EOF
 
-  Owner instance
+  Instance
     Container:  $HERMES_NAME   (data: $HERMES_DATA_DIR)
-    Webapp:     $OWNER_URL
-    Sign in:   the Nous account that ran this script.
+    Webapp:     $INSTANCE_URL
+    Sign in:   the Nous account that completed the device-code sign-in.
 
-EOF
-  if (( NO_SECOND )); then
-    cat <<EOF
-  Second instance: skipped (--no-second).
-
-EOF
-  else
-    cat <<EOF
-  Second instance
-    Container:  $HERMES_SECOND_NAME   (data: $HERMES_SECOND_DATA_DIR, webapp port $HERMES_SECOND_PORT)
-    Webapp:     $SECOND_URL
-    Sign in:   the second person's own Nous account — they complete the
-               device-code sign-in, so only they can sign in to this
-               instance.
-
-EOF
-  fi
-  cat <<EOF
   Connect from a phone or laptop (device must be signed in to Tailscale):
     Browser:  open the webapp URL above.
     Mobile:   Hermes Mobile -> Connect to a Self-Hosted Server -> Direct ->
-              the owner URL. Note: the Mobile app is only documented with
-              the portless 443 URL; on a non-443 port (the default here)
-              use the browser, or re-run with HERMES_SERVE_PORT=443 for the
-              portless URL.
+              the URL above. Note: the Mobile app is only documented with
+              the portless 443 URL; on a non-443 port use the browser, or
+              re-run with HERMES_SERVE_PORT=443 for the portless URL.
     Logs:     docker logs $HERMES_NAME
+
+  To add a second person, run the script again with that person's own
+  HERMES_NAME / HERMES_DATA_DIR / WEBAPP_PORT / HERMES_SERVE_PORT (all four
+  must differ from this instance's).
+
 EOF
-  if (( ! NO_SECOND )); then
-    printf '            docker logs %s\n\n' "$HERMES_SECOND_NAME"
-  else
-    printf '\n'
-  fi
 else
   lan_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
   [[ -n "$lan_ip" ]] || lan_ip="<spark-ip>"
   cat <<EOF
 
-  Owner instance
+  Instance
     Container:  $HERMES_NAME   (data: $HERMES_DATA_DIR)
     Webapp:     http://$lan_ip:$WEBAPP_PORT
 
-EOF
-  if (( ! NO_SECOND )); then
-    cat <<EOF
-  Second instance
-    Container:  $HERMES_SECOND_NAME   (data: $HERMES_SECOND_DATA_DIR)
-    Webapp:     http://$lan_ip:$HERMES_SECOND_PORT
-    Sign in:    the second person's own Nous account.
-
-EOF
-  fi
-  cat <<EOF
   Notes: plain-HTTP access inside the tailnet (encrypted by WireGuard) or
   on the LAN; the Nous OAuth sign-in gate is still engaged. If a firewall
-  (ufw) is active and default-deny, allow the webapp ports. The Hermes
+  (ufw) is active and default-deny, allow the webapp port. The Hermes
   Mobile app is only documented over HTTPS tunnels — use --remote-access
   tailscale for phone support.
   Logs:  docker logs $HERMES_NAME
+
+  To add a second person, run the script again with that person's own
+  HERMES_NAME / HERMES_DATA_DIR / WEBAPP_PORT / HERMES_SERVE_PORT (all four
+  must differ from this instance's).
+
 EOF
-  if (( ! NO_SECOND )); then
-    printf '         docker logs %s\n\n' "$HERMES_SECOND_NAME"
-  else
-    printf '\n'
-  fi
 fi
