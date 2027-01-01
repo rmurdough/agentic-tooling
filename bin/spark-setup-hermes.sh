@@ -87,6 +87,12 @@
 #   HERMES_AUX_VISION_EFFORT    reasoning_effort for the vision side task
 #                              (default: none; same accepted values;
 #                              empty = unmanaged)
+#   (v1.1.2 note: hermes-agent:stable's CLI prints a cosmetic "not a
+#    recognized config key" notice for agent.reasoning_effort — its
+#    recognition registry lags the runtime, which does read the key
+#    (hermes_constants.py resolve_reasoning_config, every surface).
+#    Registered on main; the notice goes away with the next stable.
+#    The auxiliary keys are schema-seeded and never warn.)
 #
 # Prerequisite: run bin/spark-setup-qwen4.sh first (API key) and have
 # Docker running on the Spark (DGX OS ships it); for the default mode,
@@ -112,7 +118,7 @@
 set -euo pipefail
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-  sed -n '2,110p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,116p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 
