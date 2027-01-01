@@ -346,6 +346,18 @@ The four instance parameters (`HERMES_NAME`, `HERMES_DATA_DIR`,
 `WEBAPP_PORT`, `HERMES_SERVE_PORT`) must differ between instances; the rest
 are shared. Each run completes its own Nous device-code sign-in.
 
+**Qwen4 speed levers:** the script also sets the reasoning-effort tuning
+keys: `agent.reasoning_effort` defaults to `low` instead of the Qwen4
+template's `high` (which spends tens of seconds thinking per turn on a
+local model), and the auxiliary side tasks — context compression at
+`low`, vision at `none` — so they don't burn the same GPU on extra
+thinking. Accepted values are `none|low|high|xhigh` (Hermes'
+`minimal`/`medium`/`max`/`ultra` are rejected by the Qwen4 chat
+template). Each is env-overridable (table below); setting one to empty
+leaves that key unmanaged (the script never writes it). Raise the main
+effort for hard tasks: `HERMES_REASONING_EFFORT=xhigh
+bin/spark-setup-hermes.sh`.
+
 - Preflight: Linux on the Spark, Docker + a responsive daemon, the shared
   API key from `bin/spark-setup-qwen4.sh`, and (default mode) Tailscale
   installed + signed in. A down vLLM is a warning, not a failure — start
@@ -410,6 +422,9 @@ an old host-era Tailscale Serve route exists (443 → 9120), remove it:
 | `API_KEY_FILE` | `$SPARK_HOME/api-key` | Shared key file |
 | `HERMES_IMAGE` | `nousresearch/hermes-agent:stable` | Container image (mutable tag) |
 | `REMOTE_ACCESS` | `tailscale` | `tailscale` or `direct` — same value as the flag |
+| `HERMES_REASONING_EFFORT` | `low` | **Tuning** `agent.reasoning_effort` — Qwen4 speed lever; `none`/`low`/`high`/`xhigh` only, empty = unmanaged |
+| `HERMES_AUX_COMPRESSION_EFFORT` | `low` | **Tuning** reasoning effort for the context-compression side task |
+| `HERMES_AUX_VISION_EFFORT` | `none` | **Tuning** reasoning effort for the vision side task |
 
 The four **instance** vars are the ones you override per run; the rest are
 shared. Prerequisites: Docker running on the Spark (DGX OS ships it), a
