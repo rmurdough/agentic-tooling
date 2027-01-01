@@ -23,9 +23,10 @@
 #      restart-unless-stopped, HERMES_UID/GID matched to the data-dir
 #      owner); points the model slot at the local vLLM (model id
 #      cross-checked against the live /v1/models, API key from
-#      $SPARK_HOME/api-key) and the webapp at the right bind/port; signs
-#      in to Nous via the device-code flow (whoever completes it in a
-#      browser becomes this instance's sign-in account); exposes the
+#      $SPARK_HOME/api-key), the webapp at the right bind/port, and the
+#      reasoning-effort tuning knobs; signs in to Nous via the device-code
+#      flow (whoever completes it in a browser becomes this instance's
+#      sign-in account); exposes the
 #      webapp — tailscale mode: a Tailscale Serve HTTPS port
 #      (HERMES_SERVE_PORT; 443 gives the portless URL the Mobile app
 #      documents) then 'hermes webapp register --public-url'; direct mode:
@@ -72,6 +73,26 @@
 #                              nousresearch/hermes-agent:stable)
 #   REMOTE_ACCESS               tailscale | direct (default: tailscale;
 #                              same value as --remote-access)
+#   HERMES_REASONING_EFFORT      agent.reasoning_effort written into the
+#                              instance config (default: low — the Qwen4
+#                              template's high default spends tens of
+#                              seconds thinking per turn on a local
+#                              model). Only none|low|high|xhigh are
+#                              accepted (Hermes' minimal/medium/max/
+#                              ultra are rejected by the Qwen4 chat
+#                              template); empty = leave the key unmanaged.
+#   HERMES_AUX_COMPRESSION_EFFORT  reasoning_effort for the context-
+#                              compression side task (default: low; same
+#                              accepted values; empty = unmanaged)
+#   HERMES_AUX_VISION_EFFORT    reasoning_effort for the vision side task
+#                              (default: none; same accepted values;
+#                              empty = unmanaged)
+#   (v1.1.2 note: hermes-agent:stable's CLI prints a cosmetic "not a
+#    recognized config key" notice for agent.reasoning_effort — its
+#    recognition registry lags the runtime, which does read the key
+#    (hermes_constants.py resolve_reasoning_config, every surface).
+#    Registered on main; the notice goes away with the next stable.
+#    The auxiliary keys are schema-seeded and never warn.)
 #
 # Prerequisite: run bin/spark-setup-qwen4.sh first (API key) and have
 # Docker running on the Spark (DGX OS ships it); for the default mode,
@@ -97,7 +118,7 @@
 set -euo pipefail
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-  sed -n '2,95p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,116p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 
@@ -121,6 +142,12 @@ HERMES_DATA_DIR="${HERMES_DATA_DIR:-$HOME/.hermes}"
 WEBAPP_PORT="${WEBAPP_PORT:-9120}"
 HERMES_SERVE_PORT="${HERMES_SERVE_PORT:-9440}"
 REMOTE_ACCESS="${REMOTE_ACCESS:-tailscale}"
+# Reasoning-effort tuning (Qwen4 speed levers), shared across instances.
+# Unset-only defaults (${VAR-default}, no colon): an explicit empty value
+# is kept and means "do not manage this key" (the script never writes it).
+HERMES_REASONING_EFFORT="${HERMES_REASONING_EFFORT-low}"
+HERMES_AUX_COMPRESSION_EFFORT="${HERMES_AUX_COMPRESSION_EFFORT-low}"
+HERMES_AUX_VISION_EFFORT="${HERMES_AUX_VISION_EFFORT-none}"
 DO_STOP=0
 
 while [[ $# -gt 0 ]]; do
@@ -142,6 +169,16 @@ case "$REMOTE_ACCESS" in
   tailscale|direct) ;;
   *) die "Invalid REMOTE_ACCESS value: '$REMOTE_ACCESS' (expected: tailscale or direct — set --remote-access or REMOTE_ACCESS; see --help)." ;;
 esac
+
+# The Qwen4 chat template accepts only none|low|high|xhigh — Hermes' wider
+# set (minimal/medium/max/ultra) is rejected by vLLM. Die on a typo before
+# any docker interaction; empty means "do not manage this key".
+for var in HERMES_REASONING_EFFORT HERMES_AUX_COMPRESSION_EFFORT HERMES_AUX_VISION_EFFORT; do
+  case "${!var}" in
+    ""|none|low|high|xhigh) ;;
+    *) die "Invalid ${var} value: '${!var}' — the Qwen4 chat template accepts only none|low|high|xhigh (Hermes' minimal/medium/max/ultra are rejected by vLLM); empty means do not manage this key." ;;
+  esac
+done
 
 for var in VLLM_PORT WEBAPP_PORT HERMES_SERVE_PORT; do
   [[ "${!var}" =~ ^[0-9]+$ ]] || die "$var must be a number (got '${!var}')."
@@ -263,16 +300,25 @@ setup_instance() {
     created=1
   fi
 
-  # Model slot + webapp listener. Only changed keys are written.
+  # Model slot + webapp listener + reasoning-effort tuning. Only changed
+  # keys are written; an empty *_EFFORT override leaves its key unmanaged.
   local kv k v cur
-  for kv in \
-    "model.provider=custom" \
-    "model.default=$MODEL_ID" \
-    "model.base_url=http://127.0.0.1:$VLLM_PORT/v1" \
-    "model.api_key=$API_KEY" \
-    "webapp.enabled=true" \
-    "webapp.host=$webapp_host" \
-    "webapp.port=$port"; do
+  local -a knobs=(
+    "model.provider=custom"
+    "model.default=$MODEL_ID"
+    "model.base_url=http://127.0.0.1:$VLLM_PORT/v1"
+    "model.api_key=$API_KEY"
+    "webapp.enabled=true"
+    "webapp.host=$webapp_host"
+    "webapp.port=$port"
+  )
+  [[ -n "$HERMES_REASONING_EFFORT" ]] \
+    && knobs+=("agent.reasoning_effort=$HERMES_REASONING_EFFORT")
+  [[ -n "$HERMES_AUX_COMPRESSION_EFFORT" ]] \
+    && knobs+=("auxiliary.compression.reasoning_effort=$HERMES_AUX_COMPRESSION_EFFORT")
+  [[ -n "$HERMES_AUX_VISION_EFFORT" ]] \
+    && knobs+=("auxiliary.vision.reasoning_effort=$HERMES_AUX_VISION_EFFORT")
+  for kv in ${knobs[@]+"${knobs[@]}"}; do
     k="${kv%%=*}"; v="${kv#*=}"
     cur="$(docker exec "$name" hermes config get "$k" 2>/dev/null || true)"
     if [[ "$cur" != "$v" ]]; then
